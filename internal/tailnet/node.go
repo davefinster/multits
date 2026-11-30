@@ -83,6 +83,10 @@ type Config struct {
 	// DNSDomains are resolved through the tailnet's resolver as well as
 	// the domains it routes itself.
 	DNSDomains []string
+	// Hold starts the node with its Routes and Services unpublished: it
+	// joins, runs and carries traffic, and publishes them when Advertise is
+	// called.
+	Hold bool
 }
 
 // Addresses are the node's own addresses on its tailnet.
@@ -137,6 +141,8 @@ type Node struct {
 	closed    bool
 	withdrawn bool
 	hosted    bool
+	// held is Config.Hold until Advertise.
+	held bool
 }
 
 // New prepares a node. deliver receives the packets it takes from the
@@ -152,6 +158,7 @@ func New(cfg Config, deliver Deliver, translate Translate, changed func(Addresse
 		log:       log.With("tailnet", cfg.Name),
 		state:     "Starting",
 		zones:     slices.Clone(cfg.DNSDomains),
+		held:      cfg.Hold,
 	}
 }
 
@@ -456,7 +463,7 @@ func (n *Node) applyPrefs(ctx context.Context, srv *tsnet.Server) error {
 		RouteAllSet: true,
 		Prefs:       ipn.Prefs{RouteAll: n.cfg.AcceptRoutes},
 	}
-	if len(n.cfg.Routes) > 0 && !n.isWithdrawn() {
+	if len(n.cfg.Routes) > 0 && n.publishes() {
 		prefs.AdvertiseRoutesSet = true
 		prefs.AdvertiseRoutes = n.cfg.Routes
 	}
@@ -522,7 +529,7 @@ func (n *Node) watch(ctx context.Context) error {
 				n.log.Info("Node state", "state", state)
 			}
 			if *notify.State == ipn.Running {
-				n.hostServices(ctx, srv)
+				_ = n.hostServices(ctx, srv)
 			}
 		}
 		if notify.BrowseToURL != nil {
@@ -588,13 +595,17 @@ func (n *Node) refresh(ctx context.Context, srv *tsnet.Server) {
 // in exchange tsnet stops handling its packets, which is what brings them
 // here. The control plane assigns the virtual IPs after approving the
 // advertisement, and they arrive in a later network map.
-func (n *Node) hostServices(ctx context.Context, srv *tsnet.Server) {
+//
+// A held node hosts nothing yet, and Advertise calls this again.
+func (n *Node) hostServices(ctx context.Context, srv *tsnet.Server) error {
 	n.mu.Lock()
-	done := n.hosted || n.withdrawn || len(n.cfg.Services) == 0
-	n.hosted = true
+	done := n.hosted || n.withdrawn || n.held || len(n.cfg.Services) == 0
+	if !done {
+		n.hosted = true
+	}
 	n.mu.Unlock()
 	if done {
-		return
+		return nil
 	}
 
 	if err := n.advertiseServices(ctx, srv); err != nil {
@@ -602,9 +613,10 @@ func (n *Node) hostServices(ctx context.Context, srv *tsnet.Server) {
 		n.mu.Lock()
 		n.hosted = false
 		n.mu.Unlock()
-		return
+		return err
 	}
 	n.log.Info("Hosting Tailscale Services in TUN mode; their addresses arrive once the tailnet policy approves them", "services", n.cfg.Services)
+	return nil
 }
 
 func (n *Node) advertiseServices(ctx context.Context, srv *tsnet.Server) error {
@@ -653,6 +665,58 @@ func (n *Node) isWithdrawn() bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.withdrawn
+}
+
+// publishes reports whether the node publishes its routes and Services now:
+// it is neither held nor withdrawn.
+func (n *Node) publishes() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return !n.held && !n.withdrawn
+}
+
+// Held reports whether the node is still keeping its routes and Services
+// back for Advertise.
+func (n *Node) Held() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.held
+}
+
+// Advertise ends a hold (Config.Hold): the node publishes its routes and
+// hosts its Services, now if it has joined and when it joins otherwise. It
+// does nothing for a node that was not held, and publishes nothing for one
+// that has withdrawn. An error means the node could not be told, and
+// Advertise may be called again.
+func (n *Node) Advertise(ctx context.Context) error {
+	// A join that is under way finishes first. It read the hold before it
+	// set its routes, so what it left out is published here; one that starts
+	// after this publishes for itself.
+	n.startMu.Lock()
+	defer n.startMu.Unlock()
+
+	n.mu.Lock()
+	n.held = false
+	srv, withdrawn, running := n.srv, n.withdrawn, n.state == ipn.Running.String()
+	n.mu.Unlock()
+	if srv == nil || withdrawn {
+		return nil
+	}
+
+	if err := n.applyPrefs(ctx, srv); err != nil {
+		return err
+	}
+	var err error
+	if running {
+		// Otherwise watch hosts them when the node runs.
+		err = n.hostServices(ctx, srv)
+	}
+	// A withdrawal that arrived meanwhile wins: it may have cleared the
+	// preferences before these were set.
+	if n.isWithdrawn() {
+		n.Withdraw(ctx)
+	}
+	return err
 }
 
 // Withdraw stops the node publishing its routes and Services while leaving

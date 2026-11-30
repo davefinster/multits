@@ -15,7 +15,8 @@ import (
 
 // Handler is the local API:
 //
-//	GET  /status            every tailnet: state, addresses, counters
+//	GET  /status            every tailnet: state, addresses, counters, and
+//	                        whether its routes and Services are still held
 //	GET  /healthz           200 when every node is running, 503 otherwise
 //	GET  /whois?addr=A      who is behind a peer's pseudo address, [A]:port too
 //	GET  /identify          Traefik forwardAuth: who the client in X-Forwarded-For
@@ -49,9 +50,12 @@ type Mapped struct {
 
 // TailnetStatus is one tailnet in /status.
 type TailnetStatus struct {
-	Name     string              `json:"name"`
-	ID       uint8               `json:"id"`
-	State    string              `json:"state"`
+	Name  string `json:"name"`
+	ID    uint8  `json:"id"`
+	State string `json:"state"`
+	// Held is whether the node is keeping its routes and Services back
+	// until the application answers (startup.advertiseAfter).
+	Held     bool                `json:"held,omitempty"`
 	Prefix   netip.Prefix        `json:"prefix"`
 	Peers    netip.Prefix        `json:"peers"`
 	Local    netip.Prefix        `json:"local"`
@@ -99,6 +103,7 @@ func (g *Gateway) Status() Status {
 			Name:     tc.Name,
 			ID:       tc.ID,
 			State:    node.State(),
+			Held:     node.Held(),
 			Prefix:   g.scheme.TailnetPrefix(tc.ID),
 			Peers:    g.scheme.SidePrefix(tc.ID, addr.Remote),
 			Local:    g.scheme.SidePrefix(tc.ID, addr.Local),
