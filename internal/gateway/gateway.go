@@ -116,6 +116,8 @@ func New(cfg *config.Config, host Host, log *slog.Logger) (*Gateway, error) {
 		id := tc.ID
 		c := &counters{}
 		g.counts[id] = c
+		// Held until the application answers (advertiseWhenReady).
+		tc.Hold = cfg.Startup.AdvertiseAfter != ""
 		node := tailnet.New(tc, g.fromTailnet(id, c), g.toTailnet(id, c), func(a tailnet.Addresses) { g.addressesChanged(id, a) }, log)
 		g.nodes[tc.Name] = node
 		g.byID[id] = node
@@ -228,6 +230,10 @@ func (g *Gateway) Run(ctx context.Context) error {
 			}
 		}()
 		g.log.Info("API listening", "addr", ln.Addr().String())
+	}
+
+	if g.cfg.Startup.AdvertiseAfter != "" {
+		go g.advertiseWhenReady(ctx)
 	}
 
 	<-ctx.Done()

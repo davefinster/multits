@@ -50,6 +50,10 @@ func TestRefused(t *testing.T) {
 		{"space 1", "tailnets: {a: {id: 1, stateDir: /a, ipv6Spaces: {1: '2001:db8::/64'}}}", "numbered 2 to 15"},
 		{"a misspelled field", "tailnets: {a: {id: 1, stateDir: /a, advertizeTags: [tag:x]}}", "advertizeTags"},
 		{"a bad drain delay", "shutdown: {drainDelay: soon}\ntailnets: {a: {id: 1, stateDir: /a}}", "not a duration"},
+		{"an advertiseAfter that is no URL", "startup: {advertiseAfter: 127.0.0.1:8082}\ntailnets: {a: {id: 1, stateDir: /a}}", "an http or https URL"},
+		{"an advertiseAfter over another scheme", "startup: {advertiseAfter: 'tcp://127.0.0.1:8082'}\ntailnets: {a: {id: 1, stateDir: /a}}", "an http or https URL"},
+		{"a bad advertise delay", "startup: {advertiseAfter: 'http://127.0.0.1:8082/ping', advertiseDelay: soon}\ntailnets: {a: {id: 1, stateDir: /a}}", "not a duration"},
+		{"an advertise delay after nothing", "startup: {advertiseDelay: 5s}\ntailnets: {a: {id: 1, stateDir: /a}}", "there is none"},
 	} {
 		_, err := Parse([]byte(tc.yaml))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -142,5 +146,27 @@ func TestDeviceMTU(t *testing.T) {
 	}
 	if _, err := Parse([]byte("device: {mtu: big}\ntailnets: {a: {id: 1, stateDir: /a}}")); err == nil {
 		t.Error("device.mtu big accepted")
+	}
+}
+
+// Without a startup block nothing is held; with one, the URL and the delay.
+func TestStartup(t *testing.T) {
+	cfg, err := Parse([]byte("tailnets: {a: {id: 1, stateDir: /a}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Startup != (Startup{}) {
+		t.Errorf("no startup block: %+v", cfg.Startup)
+	}
+	cfg, err = Parse([]byte("startup: {advertiseAfter: 'http://127.0.0.1:8082/ping', advertiseDelay: 5s}\ntailnets: {a: {id: 1, stateDir: /a}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Startup.AdvertiseAfter != "http://127.0.0.1:8082/ping" || cfg.Startup.AdvertiseDelay != 5*time.Second {
+		t.Errorf("startup: %+v", cfg.Startup)
+	}
+	// The hold is the gateway's to put on its nodes, not the file's.
+	if cfg.Tailnets[0].Hold {
+		t.Error("the configuration holds the node itself")
 	}
 }
