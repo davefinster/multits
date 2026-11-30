@@ -30,6 +30,16 @@ api:
   # the loopback.
   listen: 127.0.0.1:9099
 
+# Uncomment where the gateway starts before the application that answers
+# what it publishes, as a sidecar does. The gateway then joins and carries
+# the application's own traffic, and publishes its routes and Services only
+# once a GET of this URL has answered 2xx, and advertiseDelay after that.
+# Without it they are published as soon as a tailnet is joined, and a peer
+# the tailnet moves to this node at once finds nothing listening.
+#startup:
+#  advertiseAfter: http://127.0.0.1:8082/ping
+#  advertiseDelay: 5s
+
 shutdown:
   # On SIGTERM the gateway withdraws its routes and Services, stays joined
   # this long while peers move to another replica, then closes.

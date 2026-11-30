@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -50,6 +51,17 @@ type File struct {
 		// Listen is where the local API listens; "off" turns it off.
 		Listen string `yaml:"listen"`
 	} `yaml:"api"`
+
+	Startup struct {
+		// AdvertiseAfter is a URL of the application beside the gateway.
+		// With it the gateway joins its tailnets and serves, and publishes
+		// its routes and Services only once a GET of the URL has answered
+		// 2xx. Without it they are published as soon as a tailnet is joined.
+		AdvertiseAfter string `yaml:"advertiseAfter"`
+		// AdvertiseDelay is how long the gateway waits after that first
+		// answer before publishing.
+		AdvertiseDelay string `yaml:"advertiseDelay"`
+	} `yaml:"startup"`
 
 	Shutdown struct {
 		// DrainDelay is how long the gateway stays joined after withdrawing
@@ -99,6 +111,7 @@ type Config struct {
 	TailnetMTU int
 	Device     Device
 	API        API
+	Startup    Startup
 	Shutdown   Shutdown
 	DNS        DNS
 	// Tailnets are in order of their numbers.
@@ -125,6 +138,23 @@ type Device struct {
 type API struct {
 	// Listen is empty when the API is off.
 	Listen string
+}
+
+// Startup is how the gateway starts.
+type Startup struct {
+	// AdvertiseAfter is the URL whose first 2xx answer releases the routes
+	// and Services; empty when they are published at once.
+	//
+	// A gateway publishes what it was told to as soon as it has joined, and
+	// a tailnet may move a peer to a new node within seconds of that. When
+	// the application that answers what arrives starts after the gateway, as
+	// it does in a pod where the gateway is a sidecar, that peer's
+	// connections are refused until the application is listening. This is
+	// that application's readiness, asked for from beside it.
+	AdvertiseAfter string
+	// AdvertiseDelay is waited after that answer: an application may answer
+	// its health check before it has loaded what it serves.
+	AdvertiseDelay time.Duration
 }
 
 // Shutdown is how the gateway stops.
@@ -220,6 +250,9 @@ func (f *File) Resolve() (*Config, error) {
 	case "off":
 		cfg.API.Listen = ""
 	}
+	if cfg.Startup, err = resolveStartup(f); err != nil {
+		return nil, err
+	}
 	if f.Shutdown.DrainDelay != "" {
 		if cfg.Shutdown.DrainDelay, err = time.ParseDuration(f.Shutdown.DrainDelay); err != nil || cfg.Shutdown.DrainDelay < 0 {
 			return nil, fmt.Errorf("shutdown.drainDelay %q: not a duration", f.Shutdown.DrainDelay)
@@ -247,6 +280,28 @@ func (f *File) Resolve() (*Config, error) {
 	}
 	slices.SortFunc(cfg.Tailnets, func(a, b tailnet.Config) int { return int(a.ID) - int(b.ID) })
 	return cfg, nil
+}
+
+func resolveStartup(f *File) (Startup, error) {
+	var st Startup
+	if after := f.Startup.AdvertiseAfter; after != "" {
+		u, err := url.Parse(after)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return st, fmt.Errorf("startup.advertiseAfter %q: an http or https URL of the application", after)
+		}
+		st.AdvertiseAfter = after
+	}
+	if delay := f.Startup.AdvertiseDelay; delay != "" {
+		d, err := time.ParseDuration(delay)
+		if err != nil || d < 0 {
+			return st, fmt.Errorf("startup.advertiseDelay %q: not a duration", delay)
+		}
+		if st.AdvertiseAfter == "" {
+			return st, errors.New("startup.advertiseDelay is waited after startup.advertiseAfter answers, and there is none")
+		}
+		st.AdvertiseDelay = d
+	}
+	return st, nil
 }
 
 func resolveTailnet(scheme *addr.Scheme, name string, tn *Tailnet) (tailnet.Config, error) {

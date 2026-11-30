@@ -292,6 +292,28 @@ why the resolver starts before the nodes join.
 `/withdraw` takes POST only, which is why the hook is an `exec` rather than
 an `httpGet`. Traefik's image has busybox `wget`.
 
+The other end of a pod's life has the same shape. The gateway starts first,
+and by default publishes its routes and Services as soon as it has joined. A
+tailnet can move a peer to a new node within seconds of that, and until the
+application is listening that peer's connections are refused: eleven
+seconds, in one rollout, while the application's image was pulled. So tell
+the gateway where the application says it is ready:
+
+```yaml
+startup:
+  advertiseAfter: http://127.0.0.1:8082/ping   # Traefik's ping entryPoint
+  advertiseDelay: 5s
+```
+
+It joins, and the application dials and resolves through it as before, but
+it publishes nothing until a GET of that URL has answered 2xx, and
+`advertiseDelay` after that, for an application that answers its health
+check before it has loaded what it serves (Traefik does, by a second or
+two). `/status` shows `held` on each tailnet meanwhile. It asks for the
+first answer only: an application that stops answering later is not
+withdrawn. `/healthz` and the startup probe do not wait for it, or the
+application would never start.
+
 ### With Traefik
 
 An unmodified Traefik needs nothing tailnet-specific. Peers appear as
@@ -364,7 +386,7 @@ On `127.0.0.1:9099` by default (`api.listen`):
 
 | | |
 | --- | --- |
-| `GET /status` | every tailnet: state, addresses with their pseudo addresses, routes, spaces, DNS zones, packet counts and drops by reason; the resolver's addresses and upstream |
+| `GET /status` | every tailnet: state, whether its routes and Services are still `held` (`startup.advertiseAfter`), addresses with their pseudo addresses, routes, spaces, DNS zones, packet counts and drops by reason; the resolver's addresses and upstream |
 | `GET /healthz` | 200 when every node is `Running`, 503 otherwise |
 | `GET /whois?addr=A` | who is behind a peer's pseudo address (Tailscale's WhoIs, on the right tailnet); `[A]:port` works too |
 | `GET /identify` | the same for the last address in `X-Forwarded-For`, as `Multits-*` headers, for Traefik's `forwardAuth` ([above](#who-the-client-is)) |
@@ -390,7 +412,10 @@ The tests check that each tailnet reaches the app from a distinct pseudo
 address, that the app's dials and replies reach the right tailnet, UDP, bulk
 TCP both ways, advertised IPv4 and IPv6 routes arriving through AnyIP, ICMP
 echo answered by the host kernel, whois, withdraw, and an unconfigured
-tailnet failing fast.
+tailnet failing fast. With `startup.advertiseAfter` the control plane is told
+of no route while the application's health check answers 503, and of the
+route once it answers 200; and a gateway that withdrew while it was holding
+publishes nothing afterwards.
 
 For names, Go's resolver checks each tailnet's names, with and without
 `magicdns-aaaa`, plus the gateway's own names, an extra record outside the
